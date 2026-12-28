@@ -251,8 +251,7 @@ def fetch_alerts(severities=None, limit=20):
     """
     
     params = severities + [limit]
-    db.cursor.execute(query, params)
-    return db.cursor.fetchall()
+    return db.query(query, params)
 @st.cache_data(ttl=60)
 def fetch_metrics(hours=6):
     """Fetch system metrics with time aggregation"""
@@ -263,8 +262,8 @@ def fetch_metrics(hours=6):
         WHERE timestamp >= datetime('now', ?)
         ORDER BY timestamp ASC
     """
-    db.cursor.execute(query, [f"-{hours} hours"])
-    return pd.DataFrame(db.cursor.fetchall(), columns=[
+    rows = db.query(query, [f"-{hours} hours"])
+    return pd.DataFrame(rows, columns=[
         "Timestamp", "CPU", "RAM", "Disk", "Net_In", "Net_Out", "Connections"
     ])
 
