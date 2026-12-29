@@ -1,6 +1,6 @@
 import sqlite3
 from threading import RLock
-from datetime import datetime
+from datetime import datetime, timedelta
 
 class DBManager:
     def __init__(self, db_name="soc_data.db"):
@@ -48,3 +48,22 @@ class DBManager:
                 INSERT INTO alerts
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """, (now, severity, event_type, source_ip, dest_ip, description, mitre_id, confidence))
+
+    def recent_alerts(self, severities, minutes=1440, search="", limit=30):
+        """Filter local timestamps and literal address fragments before truncation."""
+        if not severities:
+            return []
+        if type(minutes) is not int or minutes < 1 or type(limit) is not int or not 1 <= limit <= 10000:
+            raise ValueError("invalid alert window or limit")
+        now = datetime.now()
+        params = [*severities, (now - timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S"),
+                  now.strftime("%Y-%m-%d %H:%M:%S"), search, search, limit]
+        placeholders = ",".join("?" for _ in severities)
+        return self.query(f"""
+            SELECT timestamp, severity, event_type, source_ip, dest_ip, description,
+                   mitre_attack_id, confidence_score FROM alerts
+            WHERE severity IN ({placeholders}) AND timestamp BETWEEN ? AND ?
+              AND (instr(lower(coalesce(source_ip,'')), lower(?)) > 0
+                   OR instr(lower(coalesce(dest_ip,'')), lower(?)) > 0)
+            ORDER BY timestamp DESC, rowid DESC LIMIT ?
+        """, params)

@@ -5,3 +5,9 @@ SQLite creates a fresh database on first use. Keep soc_data.db and its journals 
 Run `python -m unittest discover -s tests -v` with Python 3.13. The suite covers concurrent collection, alert writes and deterministic ordering in memory. No special privileges or network access are needed.
 
 The dashboard and daemon remain experimental. Storage checks cover neither live capture nor external integrations.
+
+## Local dashboard
+
+Install the dashboard dependencies with `python -m pip install -r requirements-dashboard.txt`. Start with `python -m streamlit run app.py --server.address 127.0.0.1` in the directory containing your private local database. Use SOC_DB_PATH to select a specific SQLite database. Keep this single-user dashboard on loopback. Run `python dashboard_smoke.py` to exercise the dashboard on synthetic data. The default view uses stored telemetry and supports a JSON download of the displayed rows. It does not send notifications, create tickets or infer blocking outcomes. The application initializes empty tables if no database exists.
+
+Alerts use local timestamps. Preserve the original host time zone when reviewing a database. The charts use the last day of records, with the displayed limits. An empty feed says nothing about collection health.

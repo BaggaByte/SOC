@@ -3,12 +3,9 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
-import time
-import numpy as np
-from datetime import datetime, timedelta
+import os
+from datetime import datetime
 from database import DBManager
-from core import FastPortScanner
-import json
 
 # --- 1. Page Configuration ---
 st.set_page_config(
@@ -146,7 +143,7 @@ st.markdown("""
 # --- 3. Initialize Core Services ---
 @st.cache_resource
 def init_services():
-    return DBManager()
+    return DBManager(os.environ.get("SOC_DB_PATH", "soc_data.db"))
 
 db = init_services()
 
@@ -155,23 +152,10 @@ col_logo, col_status, col_time = st.columns([1, 3, 1])
 with col_logo:
     st.title("🛡️ NEXUS SOC")
 with col_status:
-    status_container = st.empty()
-    def update_system_status():
-        # Simulate health check - replace with actual checks
-        components = {
-            "Sensor Grid": "online",
-            "Threat Engine": "online", 
-            "Data Pipeline": "online",
-            "Alert System": "warning"
-        }
-        status_html = "<div style='display: flex; gap: 15px; font-size: 0.85em;'>"
-        for comp, state in components.items():
-            status_html += f"<span><span class='status-dot status-{state}'></span>{comp}: {state.upper()}</span>"
-        status_html += "</div>"
-        status_container.markdown(status_html, unsafe_allow_html=True)
-    update_system_status()
+    latest_sample = db.query("SELECT max(timestamp) FROM system_metrics")[0][0]
+    st.caption(f"Latest local telemetry: {latest_sample}" if latest_sample else "No telemetry recorded")
 with col_time:
-    st.markdown(f"<div style='text-align: right; font-size: 0.9em; color: #00ff9d88;'>{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} UTC</div>", unsafe_allow_html=True)
+    st.markdown(f"<div style='text-align: right; font-size: 0.9em; color: #00ff9d88;'>{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} local</div>", unsafe_allow_html=True)
 
 st.markdown("---")
 
@@ -179,79 +163,42 @@ st.markdown("---")
 with st.sidebar:
     st.header("⚙️ OPERATIONS PANEL")
     
-    # Refresh & Data Controls
-    with st.expander("📡 Data Configuration", expanded=True):
-        refresh_rate = st.slider("Telemetry Polling (sec)", 1, 30, 5)
-        data_range = st.selectbox("Analysis Window", ["Last Hour", "Last 6 Hours", "Last 24 Hours", "Custom"])
-        if data_range == "Custom":
-            custom_start = st.date_input("Start Date", datetime.now() - timedelta(days=1))
-            custom_end = st.date_input("End Date", datetime.now())
-    
-    # Threat Intelligence Feeds
-    with st.expander("🌐 Threat Intel Sources"):
-        intel_sources = st.multiselect(
-            "Active Feeds",
-            ["AlienVault OTX", "MISP Community", "Internal IOC DB", "VirusTotal API", "Custom Feeds"],
-            default=["Internal IOC DB"]
-        )
-        st.toggle("Auto-correlate IOCs", value=True)
-    
-    # Scanner Module
-    st.markdown("---")
-    st.subheader("🎯 Active Reconnaissance")
-    target_input = st.text_input("Target IP / CIDR / Hostname", "192.168.1.0/24")
-    scan_profile = st.selectbox("Scan Profile", ["Quick TCP", "Full SYN", "Service Detection", "Vulnerability Scan"])
-    
-    col_scan1, col_scan2 = st.columns(2)
-    with col_scan1:
-        if st.button("🚀 LAUNCH SCAN", use_container_width=True):
-            with st.spinner(f"Executing {scan_profile} on {target_input}..."):
-                scanner = FastPortScanner(target_input)
-                results = scanner.run_scan(profile=scan_profile.lower().replace(" ", "_"))
-                st.session_state['scan_results'] = results
-                st.success(f"✓ Scan Complete: {len(results.get('open_ports', []))} ports identified")
-    with col_scan2:
-        if st.button("📋 View Results", use_container_width=True, disabled='scan_results' not in st.session_state):
-            st.switch_page("pages/scan_results.py")  # Requires Streamlit multipage setup
-    
+    window = st.selectbox("Telemetry window (hours)", [1, 6, 24], index=1)
+    st.caption("Read-only review of the local SQLite store. Refresh to reload the latest records.")
+
+    if os.getenv("SOC_PREVIEW_TOOLS") == "1":
+        from core import FastPortScanner
+        # Scanner Module
+        st.markdown("---")
+        st.subheader("🎯 Active Reconnaissance")
+        target_input = st.text_input("Target IP / CIDR / Hostname", "192.168.1.0/24")
+        scan_profile = st.selectbox("Scan Profile", ["Quick TCP", "Full SYN", "Service Detection", "Vulnerability Scan"])
+
+        col_scan1, col_scan2 = st.columns(2)
+        with col_scan1:
+            if st.button("🚀 LAUNCH SCAN", width="stretch"):
+                with st.spinner(f"Executing {scan_profile} on {target_input}..."):
+                    scanner = FastPortScanner(target_input)
+                    results = scanner.run_scan(profile=scan_profile.lower().replace(" ", "_"))
+                    st.session_state['scan_results'] = results
+                    st.success(f"✓ Scan Complete: {len(results.get('open_ports', []))} ports identified")
+        with col_scan2:
+            if st.button("📋 View Results", width="stretch", disabled='scan_results' not in st.session_state):
+                st.switch_page("pages/scan_results.py")  # Requires Streamlit multipage setup
+
     # Alert Management
     st.markdown("---")
     st.subheader("🚨 Alert Operations")
     severity_filter = st.multiselect("Filter by Severity", ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"], default=["CRITICAL", "HIGH"])
-    auto_ack = st.toggle("Auto-acknowledge false positives", value=False)
-    
     if st.button("🔄 Refresh Threat Feed"):
         st.cache_data.clear()
         st.rerun()
     
-    # Quick Actions
-    st.markdown("---")
-    st.subheader("⚡ Quick Actions")
-    if st.button("📤 Export Incident Report", use_container_width=True):
-        st.toast("Report generated: SOC_Report_" + datetime.now().strftime("%Y%m%d_%H%M") + ".pdf", icon="✅")
-    if st.button("🔔 Test Alert System", use_container_width=True):
-        st.toast("Test alert sent to on-call team", icon="🔔")
 
-# --- 6. Helper Functions with Caching ---
-@st.cache_data(ttl=30)
-def fetch_alerts(severities=None, limit=20):
-    """Fetch and filter alerts with caching using SQLite syntax"""
-    if severities is None:
-        severities = ["CRITICAL", "HIGH"]
-    
-    # SQLite uses '?' as placeholders, not '%s'
-    placeholders = ','.join(['?'] * len(severities))
-    
-    query = f"""
-        SELECT timestamp, severity, event_type, source_ip, dest_ip, 
-               description, mitre_attack_id, confidence_score 
-        FROM alerts 
-        WHERE severity IN ({placeholders})
-        ORDER BY timestamp DESC LIMIT ?
-    """
-    
-    params = severities + [limit]
-    return db.query(query, params)
+def fetch_alerts(limit=20):
+    return db.recent_alerts(severity_filter, limit=limit)
+
+
 @st.cache_data(ttl=60)
 def fetch_metrics(hours=6):
     """Fetch system metrics with time aggregation"""
@@ -259,7 +206,7 @@ def fetch_metrics(hours=6):
         SELECT timestamp, cpu_percent, ram_percent, disk_percent, 
                network_in, network_out, active_connections
         FROM system_metrics 
-        WHERE timestamp >= datetime('now', ?)
+        WHERE timestamp >= datetime('now', 'localtime', ?)
         ORDER BY timestamp ASC
     """
     rows = db.query(query, [f"-{hours} hours"])
@@ -273,7 +220,7 @@ st.subheader("📊 OPERATIONAL KPIs")
 kpi_col1, kpi_col2, kpi_col3, kpi_col4 = st.columns(4)
 
 # Fetch latest metrics
-metrics_df = fetch_metrics(hours=6)
+metrics_df = fetch_metrics(hours=window)
 if not metrics_df.empty:
     latest = metrics_df.iloc[-1]
     
@@ -295,7 +242,7 @@ if not metrics_df.empty:
         alert_count = len(fetch_alerts(limit=100))
         critical_count = len([a for a in fetch_alerts(limit=100) if a[1] == "CRITICAL"])
         st.metric(
-            label="🚨 ACTIVE ALERTS", 
+            label="🚨 ALERTS (24H, UP TO 100)",
             value=alert_count,
             delta=f"{critical_count} CRITICAL" if critical_count > 0 else None,
             delta_color="normal" if critical_count == 0 else "inverse"
@@ -311,7 +258,7 @@ else:
         col.info("Awaiting telemetry data...")
 
 # ROW 2: Advanced Visualizations
-tab1, tab2, tab3, tab4 = st.tabs(["📈 System Analytics", "🗺️ Threat Map", "🔗 Attack Correlation", "🎯 MITRE ATT&CK"])
+tab1, tab2, tab3, tab4 = st.tabs(["📈 System Analytics", "Alert breakdown", "🔗 Attack Correlation", "🎯 MITRE ATT&CK"])
 
 with tab1:
     if not metrics_df.empty:
@@ -374,7 +321,7 @@ with tab1:
 # fig_resources.update_xaxes(showgrid=True, gridcolor='rgba(0, 255, 157, 0.1)')
 # fig_resources.update_yaxes(showgrid=True, gridcolor='rgba(0, 255, 157, 0.1)')
         
-        st.plotly_chart(fig_resources, use_container_width=True)
+        st.plotly_chart(fig_resources, width="stretch")
         
         # Anomaly detection section
         st.markdown("### 🔍 Anomaly Detection")
@@ -392,62 +339,26 @@ with tab1:
                     title="Statistical Anomaly Detection (Z-score > 2)",
                     template="plotly_dark"
                 )
-                st.plotly_chart(fig_anomaly, use_container_width=True)
+                st.plotly_chart(fig_anomaly, width="stretch")
             else:
                 st.success("✓ No statistical anomalies detected in current window")
         with anomaly_col2:
             st.markdown("**Detection Settings**")
-            st.selectbox("Algorithm", ["Z-Score", "Isolation Forest", "Prophet", "LSTM Autoencoder"])
-            st.slider("Sensitivity", 0.0, 1.0, 0.7)
-            st.toggle("Real-time alerts", value=True)
+            st.caption("CPU z-score above 2 in magnitude")
 
 with tab2:
-    # Geographic threat map (simulated data - replace with real GeoIP)
-    st.markdown("### 🌍 Global Threat Landscape")
-    
-    # Generate sample threat data
-    threat_data = pd.DataFrame({
-        'country': ['US', 'CN', 'RU', 'BR', 'IN', 'DE', 'KR', 'IR'],
-        'attack_count': np.random.randint(10, 200, 8),
-        'severity': np.random.choice(['CRITICAL', 'HIGH', 'MEDIUM'], 8),
-        'attack_type': np.random.choice(['Brute Force', 'SQLi', 'DDoS', 'Malware', 'Phishing'], 8)
-    })
-    
-    fig_geo = px.choropleth(
-        threat_data,
-        locations='country',
-        locationmode='ISO-3',
-        color='attack_count',
-        hover_name='country',
-        hover_data={'attack_type': True, 'severity': True},
-        color_continuous_scale=px.colors.sequential.Reds,
-        title="Attack Origin Distribution (Last 24h)",
-        template="plotly_dark"
-    )
-    fig_geo.update_layout(
-        geo=dict(bgcolor='rgba(0,0,0,0)', lakecolor='#0a0e17', showland=True, landcolor='#1a2332'),
-        paper_bgcolor='rgba(0,0,0,0)',
-        font=dict(color='#00ff9d')
-    )
-    st.plotly_chart(fig_geo, use_container_width=True)
-    
-    # Threat summary table
-    col_geo1, col_geo2 = st.columns(2)
-    with col_geo1:
-        st.markdown("#### 🔥 Top Attack Vectors")
-        vector_summary = threat_data.groupby('attack_type')['attack_count'].sum().sort_values(ascending=False)
-        st.bar_chart(vector_summary, color='#ff4757')
-    with col_geo2:
-        st.markdown("#### 📊 Severity Distribution")
-        severity_pie = px.pie(
-            threat_data, 
-            names='severity', 
-            values='attack_count',
-            color_discrete_sequence=['#ff4757', '#ffa502', '#1e90ff'],
-            hole=0.4
-        )
-        severity_pie.update_layout(template="plotly_dark", showlegend=True)
-        st.plotly_chart(severity_pie, use_container_width=True)
+    st.markdown("### Recorded alerts over the last 24 hours")
+    recent = db.recent_alerts(severity_filter, limit=10000)
+    st.caption("Selected severities, up to the latest 10,000 records. Counts do not establish an incident.")
+    if recent:
+        summary = pd.DataFrame(recent, columns=[
+            "Timestamp", "Severity", "Event type", "Source", "Destination", "Detail", "Technique", "Confidence"
+        ])
+        left, right = st.columns(2)
+        left.bar_chart(summary["Event type"].value_counts().head(10))
+        right.bar_chart(summary["Severity"].value_counts())
+    else:
+        st.info("No matching alerts in this window.")
 
 with tab3:
     st.markdown("### 🔗 Attack Correlation Engine")
@@ -472,26 +383,15 @@ with tab3:
             title="Attack Pattern Correlation"
         )
         fig_corr.update_layout(template="plotly_dark", height=500)
-        st.plotly_chart(fig_corr, use_container_width=True)
+        st.plotly_chart(fig_corr, width="stretch")
         
         # Interactive alert table with drill-down
-        st.markdown("#### 🔍 Alert Details (Click to Investigate)")
-        
-        # Add interactive columns
-        alert_df['Actions'] = alert_df.apply(lambda x: f"🔍 Investigate {x['SourceIP']}", axis=1)
-        
-        # Custom styling based on severity
-        def style_alerts(row):
-            if row['Severity'] == 'CRITICAL':
-                return ['background-color: #2a0a0a', 'color: #ff4757', 'font-weight: bold', '', '', '', '', '', '']
-            elif row['Severity'] == 'HIGH':
-                return ['background-color: #1a1505', 'color: #ffa502', '', '', '', '', '', '', '']
-            return ['', '', '', '', '', '', '', '', '']
-        
+        st.markdown("#### Alert details")
+
         # Display with conditional formatting
         st.dataframe(
-            alert_df[['Timestamp', 'Severity', 'EventType', 'SourceIP', 'DestIP', 'Confidence', 'Actions']],
-            use_container_width=True,
+            alert_df[['Timestamp', 'Severity', 'EventType', 'SourceIP', 'DestIP', 'Confidence', 'Description']],
+            width="stretch",
             hide_index=True,
             column_config={
                 "Timestamp": st.column_config.DatetimeColumn("Time", format="MMM DD, HH:mm"),
@@ -506,82 +406,31 @@ with tab3:
                     min_value=0, 
                     max_value=100
                 ),
-                "Actions": st.column_config.LinkColumn("Actions")
+                "Description": st.column_config.TextColumn("Details")
             }
         )
     else:
-        st.success("🛡️ No active threats detected. Systems operating within normal parameters.")
+        st.info("No matching records.")
 
 with tab4:
-    st.markdown("### 🎯 MITRE ATT&CK Framework Mapping")
-    
-    # Sample MITRE mapping data
-    mitre_data = pd.DataFrame({
-        'Tactic': ['Initial Access', 'Execution', 'Persistence', 'Privilege Escalation', 'Defense Evasion'],
-        'Technique': ['T1190', 'T1059', 'T1053', 'T1068', 'T1027'],
-        'Name': ['Exploit Public App', 'Command Script', 'Scheduled Task', 'Exploitation', 'Obfuscated Files'],
-        'Detected': np.random.randint(0, 15, 5),
-        'Blocked': np.random.randint(0, 10, 5)
-    })
-    
-    # Create MITRE matrix visualization
-    fig_mitre = go.Figure(data=[
-        go.Bar(name='Detected', x=mitre_data['Name'], y=mitre_data['Detected'], marker_color='#ff4757'),
-        go.Bar(name='Blocked', x=mitre_data['Name'], y=mitre_data['Blocked'], marker_color='#00ff9d')
-    ])
-    fig_mitre.update_layout(
-        barmode='group',
-        title="MITRE ATT&CK Technique Coverage",
-        template="plotly_dark",
-        height=400,
-        font=dict(color='#00ff9d'),
-        xaxis_tickangle=-45
-    )
-    st.plotly_chart(fig_mitre, use_container_width=True)
-    
-    # Technique details
-    st.markdown("#### 📋 Technique Details")
-    selected_tactic = st.selectbox("Filter by Tactic", mitre_data['Tactic'].unique())
-    filtered = mitre_data[mitre_data['Tactic'] == selected_tactic]
-    
-    for _, row in filtered.iterrows():
-        with st.expander(f"{row['Technique']}: {row['Name']}"):
-            st.markdown(f"""
-            - **Tactic**: {row['Tactic']}
-            - **Detections**: {row['Detected']} events
-            - **Blocked**: {row['Blocked']} events ({row['Blocked']/max(row['Detected'],1)*100:.1f}% success rate)
-            - **Mitigation**: [View Playbook](#) | [Update Rule](#)
-            """)
+    st.markdown("### Recorded MITRE ATT&CK identifiers")
+    counts = pd.Series([row[6] for row in recent if row[6]], dtype="string").value_counts()
+    if counts.empty:
+        st.info("No mapped identifiers for the selected severities in the last 24 hours.")
+    else:
+        st.bar_chart(counts)
+        st.caption("Alert counts only. Blocking outcomes are not recorded.")
 
-# ROW 3: Real-time Alert Feed with Advanced Filtering
 st.markdown("---")
-st.subheader("🚨 LIVE THREAT INTELLIGENCE FEED")
-
-# Advanced filter controls
-filter_col1, filter_col2, filter_col3, filter_col4 = st.columns(4)
-with filter_col1:
-    time_filter = st.selectbox("Time Range", ["Last 15min", "Last Hour", "Last 6 Hours", "Last 24 Hours"])
-with filter_col2:
-    source_filter = st.multiselect("Source Types", ["Firewall", "EDR", "IDS/IPS", "Cloud", "Endpoint"], default=["Firewall", "EDR"])
-with filter_col3:
-    ip_search = st.text_input("🔍 Search IP/Domain", placeholder="192.168.1.1 or example.com")
-with filter_col4:
-    auto_refresh = st.toggle("🔄 Auto-refresh", value=True)
-
-# Fetch and display alerts
-alerts = fetch_alerts(severities=severity_filter, limit=30)
+st.subheader("Alert feed")
+ranges = {"Last 15 min": 15, "Last hour": 60, "Last 6 hours": 360, "Last 24 hours": 1440}
+time_filter = st.selectbox("Time range", list(ranges))
+ip_search = st.text_input("Source or destination address contains")
+alerts = db.recent_alerts(severity_filter, minutes=ranges[time_filter], search=ip_search.strip())
 if alerts:
     alert_df = pd.DataFrame(alerts, columns=[
         'TIMESTAMP', 'SEVERITY', 'EVENT_TYPE', 'SOURCE_IP', 'DEST_IP', 'DESCRIPTION', 'MITRE_ID', 'CONFIDENCE'
     ])
-    
-    # Apply filters
-    if ip_search:
-        alert_df = alert_df[
-            alert_df['SOURCE_IP'].str.contains(ip_search, case=False, na=False) | 
-            alert_df['DEST_IP'].str.contains(ip_search, case=False, na=False)
-        ]
-    
     # Add visual severity indicators
     alert_df['VISUAL'] = alert_df['SEVERITY'].apply(lambda x: {
         'CRITICAL': '🔴', 'HIGH': '🟠', 'MEDIUM': '🟡', 'LOW': '🔵', 'INFO': '⚪'
@@ -590,7 +439,7 @@ if alerts:
     # Display with custom styling
     st.dataframe(
         alert_df[['VISUAL', 'TIMESTAMP', 'SEVERITY', 'EVENT_TYPE', 'SOURCE_IP', 'DEST_IP', 'CONFIDENCE', 'DESCRIPTION']],
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
         column_config={
             "VISUAL": "•",
@@ -611,35 +460,8 @@ if alerts:
         }
     )
     
-    # Bulk actions
-    col_action1, col_action2, col_action3 = st.columns([1, 1, 3])
-    with col_action1:
-        if st.button("✅ Acknowledge Selected", use_container_width=True):
-            st.toast("Alerts acknowledged and logged", icon="✅")
-    with col_action2:
-        if st.button("🎫 Create Ticket", use_container_width=True):
-            st.toast("Incident ticket created: INC-" + datetime.now().strftime("%Y%m%d") + "-001", icon="🎫")
-    with col_action3:
-        st.markdown("<div style='text-align: right; color: #00ff9d88; font-size: 0.85em;'>Showing top 30 alerts • Auto-refresh: " + ("ON" if auto_refresh else "OFF") + "</div>", unsafe_allow_html=True)
+    st.download_button("Download displayed alerts as JSON",
+                       alert_df.drop(columns=["VISUAL"]).to_json(orient="records", indent=2),
+                       file_name="alerts.json", mime="application/json")
 else:
-    st.success("🛡️ SYSTEM SECURE • No threats detected matching current filters")
-
-# --- 8. Footer with System Info ---
-st.markdown("---")
-footer_col1, footer_col2, footer_col3 = st.columns([2, 1, 1])
-with footer_col1:
-    st.markdown("<small>NEXUS SOC v2.4.1 • Threat Intelligence Platform • Classification: INTERNAL USE ONLY</small>", unsafe_allow_html=True)
-with footer_col2:
-    st.markdown("<small style='text-align: center;'>🔄 Last Update: " + datetime.now().strftime("%H:%M:%S") + " UTC</small>", unsafe_allow_html=True)
-with footer_col3:
-    if st.button("⚙️ System Settings", use_container_width=True):
-        st.switch_page("pages/settings.py")
-
-# --- 9. Auto-refresh Logic ---
-if auto_refresh and 'last_refresh' not in st.session_state:
-    st.session_state.last_refresh = time.time()
-
-if auto_refresh and time.time() - st.session_state.get('last_refresh', 0) > refresh_rate:
-    st.session_state.last_refresh = time.time()
-    time.sleep(0.1)  # Small delay to prevent rapid reruns
-    st.rerun()
+    st.info("No alert records match these filters. Check telemetry freshness separately.")
