@@ -4,6 +4,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import os
+import sqlite3
 from datetime import datetime
 from database import DBManager
 
@@ -142,10 +143,16 @@ st.markdown("""
 
 # --- 3. Initialize Core Services ---
 @st.cache_resource
-def init_services():
-    return DBManager(os.environ.get("SOC_DB_PATH", "soc_data.db"))
+def init_services(path):
+    return DBManager(path, read_only=True)
 
-db = init_services()
+
+database_path = os.environ.get("SOC_DB_PATH", "soc_data.db")
+try:
+    db = init_services(database_path)
+except (ValueError, OSError, sqlite3.Error):
+    st.error("Cannot open a compatible read-only SOC database. Check SOC_DB_PATH and file permissions.")
+    st.stop()
 
 # --- 4. Header with System Status ---
 col_logo, col_status, col_time = st.columns([1, 3, 1])
@@ -199,7 +206,6 @@ def fetch_alerts(limit=20):
     return db.recent_alerts(severity_filter, limit=limit)
 
 
-@st.cache_data(ttl=60)
 def fetch_metrics(hours=6):
     """Fetch system metrics with time aggregation"""
     query = """

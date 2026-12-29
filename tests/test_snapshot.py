@@ -38,3 +38,28 @@ class SnapshotTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             copy_database(source, target)
         self.assertFalse(target.exists())
+
+    def test_dashboard_does_not_create_or_write(self):
+        path = self.root / "offline #1.db"
+        with self.assertRaises(FileNotFoundError):
+            DBManager(path, read_only=True)
+        self.assertFalse(path.exists())
+        writer = DBManager(path)
+        self.addCleanup(writer.conn.close)
+        reader = DBManager(path, read_only=True)
+        self.addCleanup(reader.conn.close)
+        writer.insert_sys_metrics(14, 16, 20)
+        self.assertEqual(reader.get_latest_sys_metrics(1)[0][1], 14)
+        with self.assertRaises(sqlite3.OperationalError):
+            reader.insert_sys_metrics(90, 90, 90)
+
+    def test_incompatible_schema_rejected(self):
+        path = self.root / "wrong.db"
+        db = sqlite3.connect(path)
+        db.execute("CREATE TABLE alerts (timestamp TEXT)")
+        db.execute("CREATE TABLE system_metrics (timestamp TEXT)")
+        db.close()
+        with self.assertRaises(ValueError):
+            DBManager(path, read_only=True)
+        with self.assertRaises(ValueError):
+            copy_database(path, self.root / "archive")

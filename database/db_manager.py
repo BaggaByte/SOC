@@ -1,12 +1,40 @@
 import sqlite3
+from pathlib import Path
 from threading import RLock
 from datetime import datetime, timedelta
 
+REQUIRED_COLUMNS = {
+    "system_metrics": "timestamp cpu_percent ram_percent disk_percent network_in network_out active_connections",
+    "alerts": "timestamp severity event_type source_ip dest_ip description mitre_attack_id confidence_score",
+}
+
+
+def validate_schema(connection):
+    tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table, columns in REQUIRED_COLUMNS.items():
+        if table not in tables:
+            raise ValueError("Missing SOC table")
+        available = {r[1] for r in connection.execute(f"PRAGMA table_info({table})")}
+        if not set(columns.split()).issubset(available):
+            raise ValueError("Unsupported SOC schema")
+
+
 class DBManager:
-    def __init__(self, db_name="soc_data.db"):
-        self.conn = sqlite3.connect(db_name, check_same_thread=False)
+    def __init__(self, db_name="soc_data.db", *, read_only=False):
         self.lock = RLock()
-        self.create_tables()
+        if read_only:
+            uri = Path(db_name).resolve(strict=True).as_uri() + "?mode=ro"
+            self.conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
+            try:
+                self.conn.execute("PRAGMA trusted_schema=OFF")
+                self.conn.execute("PRAGMA query_only=ON")
+                validate_schema(self.conn)
+            except Exception:
+                self.conn.close()
+                raise
+        else:
+            self.conn = sqlite3.connect(db_name, check_same_thread=False)
+            self.create_tables()
 
     def create_tables(self):
         # Upgraded System Metrics Table
@@ -20,6 +48,8 @@ class DBManager:
                                (timestamp TEXT, severity TEXT, event_type TEXT,
                                 source_ip TEXT, dest_ip TEXT, description TEXT,
                                 mitre_attack_id TEXT, confidence_score INTEGER)''')
+        self.conn.execute("CREATE INDEX IF NOT EXISTS metrics_timestamp ON system_metrics(timestamp)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS alerts_timestamp ON alerts(timestamp)")
         self.conn.commit()
 
     def insert_sys_metrics(self, cpu, ram, disk, net_in=0.0, net_out=0.0, connections=0):

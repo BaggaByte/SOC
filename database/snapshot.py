@@ -7,6 +7,8 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import time
 
+from .db_manager import validate_schema
+
 
 def copy_database(source: Path, destination: Path, *, timeout=120):
     if destination.exists() or destination.is_symlink():
@@ -29,11 +31,7 @@ def copy_database(source: Path, destination: Path, *, timeout=120):
             dest.execute("PRAGMA journal_mode=DELETE")
             if dest.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                 raise ValueError("Snapshot failed integrity check")
-            names = {r[0] for r in dest.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if not {"alerts", "system_metrics"} <= names:
-                raise ValueError("Missing SOC tables")
-            for table in ("alerts", "system_metrics"):
-                dest.execute(f"SELECT timestamp FROM {table} LIMIT 1")
+            validate_schema(dest)
         tmp.chmod(0o600)
         # Atomic publication with no replacement, including concurrent backups.
         os.link(tmp, destination)
